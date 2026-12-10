@@ -1,0 +1,108 @@
+name: Update README TODO list
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-readme:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout dev
+        uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Fetch main
+        run: git fetch origin main --depth=1
+
+      - name: Update README TODO section
+        shell: python
+        run: |
+          import re
+          import subprocess
+          from pathlib import Path
+
+          root = Path(".")
+          readme = root / "README.md"
+          text = readme.read_text(encoding="utf-8")
+          lines = text.splitlines()
+
+          title = "### 📝 Complete TODO List"
+          start = next(i for i, line in enumerate(lines) if line.strip() == title)
+          end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("## "))
+
+          bullet_re = re.compile(r"^- \[ \] \*\*(?P<path>[^:]+):(?P<line>\d+)\*\* - (?P<text>.*)$")
+          entries = {}
+
+          for i in range(start + 1, end):
+              line = lines[i]
+              if not line.strip():
+                  continue
+              match = bullet_re.match(line)
+              if not match:
+                  raise SystemExit(f"Unrecognized README TODO line {i + 1}: {line!r}")
+              entries.setdefault(match.group("path"), []).append((int(match.group("line")), line))
+
+          changed = subprocess.check_output(
+              ["git", "diff", "--name-only", "origin/main", "HEAD", "--", "*.py"],
+              text=True,
+          ).split()
+          changed = [path for path in changed if path.endswith(".py")]
+
+          all_todos = {}
+          for path in root.rglob("*.py"):
+              if ".git" in path.parts:
+                  continue
+              rel = path.relative_to(root).as_posix()
+              todos = []
+              for line_number, source_line in enumerate(
+                  path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1
+              ):
+                  match = re.search(r"#\s*TODO\s*:?\s*(.*)", source_line)
+                  if match:
+                      todo_text = match.group(1).strip()
+                      if todo_text:
+                          todos.append((line_number, todo_text))
+              if todos:
+                  all_todos[rel] = todos
+
+          for path in changed:
+              if path in all_todos:
+                  entries[path] = [
+                      (line_number, f"- [ ] **{path}:{line_number}** - {todo_text}")
+                      for line_number, todo_text in all_todos[path]
+                  ]
+              else:
+                  entries.pop(path, None)
+
+          bullets = []
+          for path, items in entries.items():
+              for line_number, bullet in items:
+                  bullets.append((path, line_number, bullet))
+          bullets.sort(key=lambda item: (item[0], item[1]))
+
+          updated_lines = (
+              lines[: start + 1]
+              + [""]
+              + [bullet for _, _, bullet in bullets]
+              + [""]
+              + lines[end:]
+          )
+          readme.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
+
+          print(f"Changed Python files: {changed}")
+          print(f"Total README TODO bullets: {len(bullets)}")
+
+      - name: Commit and push README update
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          git rm .github/workflows/update-todo-readme.yml
+          git commit -m "Update README TODO list from dev implementation"
+          git push origin HEAD:dev
